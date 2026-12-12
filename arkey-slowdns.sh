@@ -46,7 +46,7 @@ free_port_53(){
 }
 
 # --- ubicar/extraer/descargar binario + install.sh en $DIR -----------------
-REPO_RAW="${SLOWDNS_REPO_RAW:-https://raw.githubusercontent.com/johnnyrodriguezdk/slowdns/main}"
+REPO_RAW="${SLOWDNS_REPO_RAW:-https://raw.githubusercontent.com/zuri360/slowdns/main}"
 mkdir -p "$DIR"
 
 # 1) tar.gz local (si lo subiste a mano)
