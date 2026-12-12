@@ -49,6 +49,15 @@ free_port_53(){
 REPO_RAW="${SLOWDNS_REPO_RAW:-https://raw.githubusercontent.com/zuri360/slowdns/main}"
 mkdir -p "$DIR"
 
+# --- copia de seguridad de claves previas ANTES de tocar nada en $DIR -------
+#   (por si algo de abajo las pisa; si elegís restaurar se usan estas copias)
+KEYS_BAK=""
+if [[ -s "$DIR/server.key" && -s "$DIR/server.pub" ]]; then
+    KEYS_BAK="$(mktemp -d /root/.slowdns-keys.XXXXXX)"
+    cp -p "$DIR/server.key" "$DIR/server.pub" "$KEYS_BAK/"
+    trap 'rm -rf "$KEYS_BAK"' EXIT
+fi
+
 # 1) tar.gz local (si lo subiste a mano)
 if [[ ! -f "$DIR/slowdns" || ! -f "$DIR/install.sh" ]]; then
     here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo /root)"
@@ -90,6 +99,64 @@ if [[ "${1:-}" == "uninstall" ]]; then
     exit 0
 fi
 
+# --- claves existentes: restaurar o generar nuevas -------------------------
+SVC_FILE=/etc/systemd/system/slowdns.service
+KEYS_MSG="nuevas (generadas ahora)"
+
+# guarda claves/config viejas en una carpeta fechada (nunca se borran)
+archive_old(){
+    local bk="$DIR/keys-backup-$(date +%Y%m%d-%H%M%S)" f
+    mkdir -p "$bk"
+    for f in server.key server.pub slowdns.env; do
+        [[ -e "$DIR/$f" ]] && mv -f "$DIR/$f" "$bk/"
+    done
+    chmod 700 "$bk"
+    echo -e "${Y}   Lo anterior quedó guardado en: $bk${Z}"
+}
+
+# sin env ni servicio, install.sh arranca de cero y genera claves nuevas
+reset_service(){
+    if [[ -f "$SVC_FILE" ]]; then
+        systemctl stop slowdns 2>/dev/null || true
+        systemctl disable slowdns 2>/dev/null || true
+        rm -f "$SVC_FILE"; systemctl daemon-reload 2>/dev/null || true
+    fi
+}
+
+if [[ -n "$KEYS_BAK" ]]; then
+    clear 2>/dev/null || true
+    line
+    echo -e "${Y}Se detectó server.pub y server.key en $DIR${Z}"
+    echo -e "   Pubkey: ${G}$(cat "$KEYS_BAK/server.pub")${Z}"
+    line
+    read -r -p "$(echo -e "${C}¿Restaurar? (usar estas claves) [S/n]: ${Z}")" RESP
+    case "${RESP,,}" in
+        n|no)
+            echo -e "${Y}Se generarán claves NUEVAS (los clientes tendrán que cambiar la pubkey).${Z}"
+            reset_service
+            archive_old
+            ;;
+        *)
+            # reponer las originales con dueño/permisos que exige install.sh
+            install -o root -g root -m 0600 "$KEYS_BAK/server.key" "$DIR/server.key"
+            install -o root -g root -m 0644 "$KEYS_BAK/server.pub" "$DIR/server.pub"
+            # si ya hay config, que apunte a esta clave privada
+            [[ -f "$DIR/slowdns.env" ]] && \
+                sed -i -E "s|^SLOWDNS_PRIVKEY_FILE=.*|SLOWDNS_PRIVKEY_FILE=\"$DIR/server.key\"|" "$DIR/slowdns.env"
+            KEYS_MSG="restauradas (las mismas de antes)"
+            echo -e "${G}Claves restauradas. La pubkey no cambia.${Z}"
+            ;;
+    esac
+    sleep 1
+elif [[ -e "$DIR/server.key" || -e "$DIR/server.pub" ]]; then
+    # falta una de las dos (o está vacía): install.sh fallaría, así que se aparta
+    echo -e "${R}Hay solo una de las claves (server.key / server.pub) o está vacía.${Z}"
+    echo -e "${Y}No se puede restaurar un par incompleto: se generarán claves nuevas.${Z}"
+    reset_service
+    archive_old
+    sleep 2
+fi
+
 # --- prompts (estilo imagen) -----------------------------------------------
 clear 2>/dev/null || true
 line
@@ -109,7 +176,6 @@ A_DOM="${A_DOM// /}"; NS_DOM="${NS_DOM// /}"
 [[ "$SSHPORT" =~ ^[0-9]+$ ]] || { echo -e "${R}Puerto SSH invalido.${Z}"; exit 1; }
 
 # --- aplicar la config entrada sin romper el instalador --------------------
-SVC_FILE=/etc/systemd/system/slowdns.service
 if [[ -f "$DIR/slowdns.env" ]]; then
     # actualizar dominio/upstream IN-PLACE (borrar el env rompe check_unit)
     sed -i -E "s|^SLOWDNS_DOMAIN=.*|SLOWDNS_DOMAIN=\"$NS_DOM\"|" "$DIR/slowdns.env"
@@ -141,6 +207,7 @@ echo -e "🌐 Nameserver (NS):         ${G}$NS_DOM${Z}"
 echo -e "🖥️  Host:Puerto SSH (app):  ${G}$A_DOM:53${Z}"
 echo -e "🔌 Puerto SlowDNS:          53 (UDP)"
 echo -e "🔑 Pubkey:                  ${G}$PUB${Z}"
+echo -e "🗝️  Claves:                  $KEYS_MSG"
 echo
 echo -e "ℹ️  En la app: el NS va en el campo 'Nameserver' y '$A_DOM:53' en el campo"
 echo    "   'Host:puerto SSH'. No son el mismo dato, no los mezcles."
